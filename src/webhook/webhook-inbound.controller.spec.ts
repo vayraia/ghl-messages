@@ -311,6 +311,19 @@ describe('WebhookInboundController', () => {
     });
 
     describe('stale-event guard (INBOUND_MAX_AGE_SECONDS)', () => {
+      it('logs the locationId, contactId and messageId of a stale event', async () => {
+        const { controller } = makeController({ INBOUND_MAX_AGE_SECONDS: 600 });
+        const logger = (controller as unknown as { logger: { log: (...a: unknown[]) => void } })
+          .logger;
+        const log = jest.spyOn(logger, 'log').mockImplementation(() => undefined);
+        await controller.handleInbound(payload({ dateAdded: '2026-03-05T11:12:09.000Z' }));
+        expect(log.mock.calls[0][0]).toMatchObject({
+          locationId: 'loc_1',
+          contactId: 'c_1',
+          messageId: 'm_1',
+        });
+      });
+
       it('drops an event older than the configured max age (GHL sync replay)', async () => {
         const { controller, debouncer, redis } = makeController({ INBOUND_MAX_AGE_SECONDS: 600 });
         const r = await controller.handleInbound(

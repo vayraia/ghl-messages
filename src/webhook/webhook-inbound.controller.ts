@@ -190,7 +190,13 @@ export class WebhookInboundController {
         const ageSeconds = (Date.now() - addedMs) / 1000;
         if (ageSeconds > this.maxInboundAgeSeconds) {
           this.logger.log(
-            { contactId, dateAdded: body.dateAdded, ageSeconds: Math.round(ageSeconds) },
+            {
+              locationId: body.locationId,
+              contactId,
+              messageId: body.messageId,
+              dateAdded: body.dateAdded,
+              ageSeconds: Math.round(ageSeconds),
+            },
             'inbound skipped: stale event (likely GHL sync replay)',
           );
           return { ok: true, skipped: 'stale' };
