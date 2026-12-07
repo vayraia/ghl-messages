@@ -29,7 +29,7 @@ interface TestableController {
 }
 
 function makeController(
-  over: Partial<Record<keyof AppEnv, number>> = {},
+  over: Partial<Record<keyof AppEnv, number | boolean>> = {},
   group: Partial<GroupSettings> | Error = {},
 ) {
   const debouncer = {
@@ -48,7 +48,7 @@ function makeController(
   const responseTime = {
     registerInbound: jest.fn().mockResolvedValue(undefined),
   } as unknown as jest.Mocked<ResponseTimeTracker>;
-  const env: Record<string, number> = { IDEMPOTENCY_TTL_SECONDS: 3600, ...over };
+  const env: Record<string, number | boolean> = { IDEMPOTENCY_TTL_SECONDS: 3600, ...over };
   const config = {
     get: (k: keyof AppEnv) => env[k as string],
   } as unknown as ConfigService<AppEnv, true>;
@@ -394,6 +394,64 @@ describe('WebhookInboundController location without a group', () => {
 
     expect(result).toEqual({ ok: true, skipped: 'no_group' });
     expect(debouncer.accept).not.toHaveBeenCalled();
+  });
+
+  describe('skip logging', () => {
+    function spyLog(controller: unknown) {
+      const logger = (controller as { logger: { log: (...a: unknown[]) => void } }).logger;
+      return jest.spyOn(logger, 'log').mockImplementation(() => undefined);
+    }
+
+    it.each([
+      ['filtered', { status: 'pending' }],
+      ['comment', { messageType: 'TYPE_FACEBOOK_COMMENT' }],
+      ['missing_ids', { contactId: '' }],
+      ['empty_body', { body: '  ' }],
+      ['sticker', { body: '', attachments: ['https://cdn.ghl.com/s/abc.webp'] }],
+    ] as Array<[string, Partial<InboundMessagePayloadDto>]>)(
+      'logs one line with the reason for a %s skip',
+      async (reason, over) => {
+        const { controller } = makeController();
+        const log = spyLog(controller);
+
+        const r = await controller.handleInbound(payload(over));
+
+        expect(r.skipped).toBe(reason);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(log.mock.calls[0][0]).toMatchObject({
+          reason,
+          locationId: 'loc_1',
+          messageId: 'm_1',
+        });
+        expect(log.mock.calls[0][1]).toBe('inbound skipped');
+      },
+    );
+
+    it('logs no_group and never the message text', async () => {
+      const { controller, groupFetcher } = makeController();
+      groupFetcher.fetch.mockRejectedValue(new GroupNotFoundError('loc_1'));
+      const log = spyLog(controller);
+
+      await controller.handleInbound(payload({ body: 'secret text' }));
+
+      expect(log.mock.calls[0][0]).toMatchObject({ reason: 'no_group', hasText: true });
+      expect(JSON.stringify(log.mock.calls)).not.toContain('secret text');
+    });
+
+    it('does not log a processed message', async () => {
+      const { controller } = makeController();
+      const log = spyLog(controller);
+      await controller.handleInbound(payload());
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    it('is silent when LOG_INBOUND_SKIPS=false', async () => {
+      const { controller } = makeController({ LOG_INBOUND_SKIPS: false });
+      const log = spyLog(controller);
+      const r = await controller.handleInbound(payload({ status: 'pending' }));
+      expect(r.skipped).toBe('filtered');
+      expect(log).not.toHaveBeenCalled();
+    });
   });
 
   it('still fails open (default debounce) on any other group fetch error', async () => {

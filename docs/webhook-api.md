@@ -541,6 +541,15 @@ backoff), so the HTTP call can never delay or fail a reply. A `4xx` other than `
 is a misconfiguration and is not retried. **It is off unless `AI_SERVICE_API_KEY` is
 set** (the service key `ai` requires); blank means off.
 
+### Skipped inbound messages are logged
+
+Every inbound the service ignores (`filtered`, `comment`, `missing_ids`, `empty_body`,
+`sticker`, `no_group`) leaves one info line, `inbound skipped`, with the reason,
+`type`, `direction`, `status`, `messageType`, `contentType`, `locationId`, `contactId`,
+`messageId`, `hasText` and the attachment count. The message text is never logged. It
+answers "why did this message never reach the AI?" without `LOG_INBOUND_RAW`. Silence it
+with `LOG_INBOUND_SKIPS=false` (default `true`).
+
 ### Locations without a group
 
 The GHL app can be installed in sub-accounts that are not configured as a group in the

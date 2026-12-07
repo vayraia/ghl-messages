@@ -100,6 +100,9 @@ export interface AppEnv {
   // body (pre-whitelist) at INFO. Verbose + serializes every inbound payload,
   // so keep it off in normal operation and only flip on to capture samples.
   LOG_INBOUND_RAW: boolean;
+  // One info line per inbound message the service ignores (reason + ids + type/direction/
+  // status/channel, never the body). Default on; set false to silence it.
+  LOG_INBOUND_SKIPS?: boolean;
 
   // Same as LOG_INBOUND_RAW but for POST /webhook/v1/outbound.
   LOG_OUTBOUND_RAW: boolean;
@@ -208,6 +211,7 @@ export const envValidationSchema = Joi.object<AppEnv, true>({
   INBOUND_MAX_AGE_SECONDS: Joi.number().integer().min(0).default(0),
 
   LOG_INBOUND_RAW: Joi.boolean().default(false),
+  LOG_INBOUND_SKIPS: Joi.boolean().default(true),
   LOG_OUTBOUND_RAW: Joi.boolean().default(false),
 
   DROP_INBOUND_VIDEO: Joi.boolean().default(true),

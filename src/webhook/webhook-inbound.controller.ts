@@ -36,6 +36,7 @@ export class WebhookInboundController {
   private readonly logger = new Logger(WebhookInboundController.name);
   private readonly idempotencyTtlSeconds: number;
   private readonly logRawInbound: boolean;
+  private readonly logSkips: boolean;
   private readonly maxInboundAgeSeconds: number;
 
   constructor(
@@ -48,6 +49,8 @@ export class WebhookInboundController {
   ) {
     this.idempotencyTtlSeconds = config.get('IDEMPOTENCY_TTL_SECONDS', { infer: true });
     this.logRawInbound = config.get('LOG_INBOUND_RAW', { infer: true });
+    // Only an explicit `false` silences it, so a missing value keeps the default (on).
+    this.logSkips = config.get('LOG_INBOUND_SKIPS', { infer: true }) !== false;
     this.maxInboundAgeSeconds = config.get('INBOUND_MAX_AGE_SECONDS', { infer: true });
   }
 
@@ -89,6 +92,34 @@ export class WebhookInboundController {
     return { ok: true };
   }
 
+  /**
+   * Every inbound the service ignores leaves ONE info line (reason + routing ids +
+   * type / direction / status / channel, never the message text), so "why did this message
+   * never reach the AI?" can be answered from the logs without LOG_INBOUND_RAW. Silence it
+   * with LOG_INBOUND_SKIPS=false.
+   */
+  private skip(reason: string, body: InboundMessagePayloadDto): InboundOutcome {
+    if (this.logSkips) {
+      this.logger.log(
+        {
+          reason,
+          type: body.type,
+          direction: body.direction,
+          status: body.status,
+          messageType: body.messageType,
+          contentType: body.contentType,
+          locationId: body.locationId,
+          contactId: body.contactId,
+          messageId: body.messageId,
+          hasText: Boolean(body.body?.trim()),
+          attachments: Array.isArray(body.attachments) ? body.attachments.length : 0,
+        },
+        'inbound skipped',
+      );
+    }
+    return { ok: true, skipped: reason };
+  }
+
   private async handleInbound(
     body: InboundMessagePayloadDto,
     req?: Request,
@@ -108,21 +139,21 @@ export class WebhookInboundController {
       body.direction !== 'inbound' ||
       body.status !== 'delivered'
     ) {
-      return { ok: true, skipped: 'filtered' };
+      return this.skip('filtered', body);
     }
 
     // Public comments (TikTok / FB / IG) share the inbound webhook with DMs
     // but cannot reliably be answered through /conversations/messages, so
     // drop them before they hit the AI pipeline.
     if (isCommentMessage(body)) {
-      return { ok: true, skipped: 'comment' };
+      return this.skip('comment', body);
     }
 
     const locationId = body.locationId?.trim();
     const contactId = body.contactId?.trim();
     const text = body.body?.trim() ?? '';
     if (!locationId || !contactId) {
-      return { ok: true, skipped: 'missing_ids' };
+      return this.skip('missing_ids', body);
     }
 
     const attachments = Array.isArray(body.attachments)
@@ -132,7 +163,7 @@ export class WebhookInboundController {
     // Voice notes / image-only / sticker messages arrive with empty body and
     // the real content in attachments. Drop only if BOTH are empty.
     if (!text && attachments.length === 0) {
-      return { ok: true, skipped: 'empty_body' };
+      return this.skip('empty_body', body);
     }
 
     // Stickers are noise for the AI flow — a contact reacting with a sticker
@@ -142,7 +173,7 @@ export class WebhookInboundController {
     // `.webp` sent alongside text, or mixed with a non-webp attachment, is
     // treated as a real image and processed normally.
     if (!text && attachments.every(isStickerAttachment)) {
-      return { ok: true, skipped: 'sticker' };
+      return this.skip('sticker', body);
     }
 
     // Stale-event guard. During contact syncs GHL replays past messages with
@@ -225,8 +256,7 @@ export class WebhookInboundController {
       // No group for this location (installed but not configured): there is nothing to
       // answer, so do not even enqueue a flush job that could only be skipped.
       if (err instanceof GroupNotFoundError) {
-        this.logger.debug({ locationId }, 'inbound skipped: no group for this location');
-        return { ok: true, skipped: 'no_group' };
+        return this.skip('no_group', body);
       }
       this.logger.debug(
         { locationId, msg: (err as Error).message },
