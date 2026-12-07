@@ -6,7 +6,7 @@ import { Redis } from 'ioredis';
 import { AppEnv } from '../config/env.validation';
 import { OutboundWebhookPayloadDto } from './dto/outbound-webhook-payload.dto';
 import { ContactFieldUpdate, GhlContactClient } from './ghl-contact-client';
-import { GroupFetcher } from './group-fetcher';
+import { GroupFetcher, GroupNotFoundError } from './group-fetcher';
 import { InsistenceClient } from './insistence-client';
 import { ResponseTimeTracker } from './response-time.tracker';
 import { AI_DISABLE_TAG } from './webhook.processor';
@@ -280,6 +280,7 @@ export class WebhookOutboundController {
     try {
       group = await this.groupFetcher.fetch(locationId, messageId);
     } catch (err) {
+      if (err instanceof GroupNotFoundError) return undefined;
       if (err instanceof UnrecoverableError) {
         this.logger.warn(
           { messageId, contactId, err: err.message },
@@ -392,6 +393,7 @@ export class WebhookOutboundController {
     try {
       group = await this.groupFetcher.fetch(locationId, jobId);
     } catch (err) {
+      if (err instanceof GroupNotFoundError) return undefined;
       if (err instanceof UnrecoverableError) {
         this.logger.warn(
           { jobId, contactId, err: err.message },

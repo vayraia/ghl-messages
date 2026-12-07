@@ -3,6 +3,7 @@ import { AppEnv } from '../config/env.validation';
 import { InboundMessagePayloadDto } from './dto/inbound-message-payload.dto';
 import { GroupFetcher, GroupSettings } from './group-fetcher';
 import { MessageDebouncer } from './message-debouncer';
+import { GroupNotFoundError } from './group-fetcher';
 import { ResponseTimeTracker } from './response-time.tracker';
 import { TemplateFollowupsClient } from './template-followups-client';
 import { WebhookInboundController } from './webhook-inbound.controller';
@@ -312,7 +313,9 @@ describe('WebhookInboundController', () => {
     describe('stale-event guard (INBOUND_MAX_AGE_SECONDS)', () => {
       it('drops an event older than the configured max age (GHL sync replay)', async () => {
         const { controller, debouncer, redis } = makeController({ INBOUND_MAX_AGE_SECONDS: 600 });
-        const r = await controller.handleInbound(payload({ dateAdded: '2026-03-05T11:12:09.000Z' }));
+        const r = await controller.handleInbound(
+          payload({ dateAdded: '2026-03-05T11:12:09.000Z' }),
+        );
         expect(r).toEqual({ ok: true, skipped: 'stale' });
         expect(debouncer.accept).not.toHaveBeenCalled();
         // Stale check runs before idempotency, so no dedup key is burned.
@@ -378,6 +381,28 @@ describe('WebhookInboundController response-time clock', () => {
     const { controller, responseTime, debouncer } = makeController();
     responseTime.registerInbound.mockRejectedValue(new Error('redis down'));
     await expect(controller.handleInbound(payload())).resolves.toMatchObject({ ok: true });
+    expect(debouncer.accept).toHaveBeenCalled();
+  });
+});
+
+describe('WebhookInboundController location without a group', () => {
+  it('skips with no_group and does not enqueue a flush job that could only be skipped', async () => {
+    const { controller, groupFetcher, debouncer } = makeController();
+    groupFetcher.fetch.mockRejectedValue(new GroupNotFoundError('loc_1'));
+
+    const result = await controller.handleInbound(payload());
+
+    expect(result).toEqual({ ok: true, skipped: 'no_group' });
+    expect(debouncer.accept).not.toHaveBeenCalled();
+  });
+
+  it('still fails open (default debounce) on any other group fetch error', async () => {
+    const { controller, groupFetcher, debouncer } = makeController();
+    groupFetcher.fetch.mockRejectedValue(new Error('chat api down'));
+
+    const result = await controller.handleInbound(payload());
+
+    expect(result).toMatchObject({ ok: true });
     expect(debouncer.accept).toHaveBeenCalled();
   });
 });

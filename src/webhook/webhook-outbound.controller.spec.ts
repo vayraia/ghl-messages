@@ -3,6 +3,7 @@ import { UnrecoverableError } from 'bullmq';
 import { OutboundWebhookPayloadDto } from './dto/outbound-webhook-payload.dto';
 import { GhlContactClient } from './ghl-contact-client';
 import { GroupFetcher, GroupSettings } from './group-fetcher';
+import { GroupNotFoundError } from './group-fetcher';
 import { AI_DISABLE_TAG } from './webhook.processor';
 import { InsistenceClient } from './insistence-client';
 import { ResponseTimeTracker } from './response-time.tracker';
@@ -768,5 +769,28 @@ describe('WebhookOutboundController human takeover (disable_ai_on_human_message)
     const { run, updater } = setup();
     updater.addTags.mockRejectedValue(new UnrecoverableError('bad'));
     await expect(run()).resolves.toBe(false);
+  });
+});
+
+describe('WebhookOutboundController location without a group', () => {
+  type Handlers = {
+    handleStopMessage(body: OutboundWebhookPayloadDto): Promise<boolean | undefined>;
+    handleHumanTakeover(body: OutboundWebhookPayloadDto): Promise<boolean | undefined>;
+  };
+
+  it('stop_message and human takeover do nothing (not applicable) and never tag the contact', async () => {
+    const { controller, groupFetcher, updater } = makeController();
+    groupFetcher.fetch.mockRejectedValue(new GroupNotFoundError('loc_1'));
+    const handlers = controller as unknown as Handlers;
+
+    await expect(
+      handlers.handleStopMessage(payload({ status: 'sent', body: 'stop' })),
+    ).resolves.toBeUndefined();
+    await expect(
+      handlers.handleHumanTakeover(payload({ status: 'sent' })),
+    ).resolves.toBeUndefined();
+
+    expect(updater.addTags).not.toHaveBeenCalled();
+    expect(updater.removeTags).not.toHaveBeenCalled();
   });
 });

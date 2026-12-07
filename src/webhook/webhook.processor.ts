@@ -19,7 +19,7 @@ import {
 import { GhlReply, inferImageMimeType, inferDocumentMimeType, basenameFromUrl } from './ghl-reply';
 import { AttachmentClassifier } from './attachment-classifier';
 import { hasAdPreamble } from './ad-preamble';
-import { GroupFetcher, GroupSettings } from './group-fetcher';
+import { GroupFetcher, GroupNotFoundError, GroupSettings } from './group-fetcher';
 import { InsistenceClient } from './insistence-client';
 import { DebouncedMessage, FlushJobData, MessageDebouncer } from './message-debouncer';
 import { AiBillingNotifier } from './ai-billing-notifier';
@@ -65,7 +65,8 @@ export interface FlushResult {
     | 'no_default_agent'
     | 'ai_off_hours'
     | 'video'
-    | 'billing_suspended';
+    | 'billing_suspended'
+    | 'no_group';
 }
 
 /**
@@ -149,7 +150,26 @@ export class WebhookProcessor extends WorkerHost implements OnApplicationBootstr
       throw new UnrecoverableError('locationId is required');
     }
 
-    const group = await this.groupFetcher.fetch(locationId, String(job.id));
+    // A location with no group in the chat API is not an error: the app can be installed
+    // in sub-accounts that are not configured. Nothing to answer, nothing to retry.
+    let group: GroupSettings;
+    try {
+      group = await this.groupFetcher.fetch(locationId, String(job.id));
+    } catch (err) {
+      if (err instanceof GroupNotFoundError) {
+        this.logger.debug(
+          { jobId: job.id, contactId, locationId, drained: drainedCount },
+          'Flush skipped — no group for this location',
+        );
+        return {
+          ok: true,
+          drained: drainedCount,
+          totalMs: Date.now() - started,
+          skipped: 'no_group',
+        };
+      }
+      throw err;
+    }
 
     // Video gate: GHL can't tell us an attachment is a video (audio and video
     // both arrive as a `.mp4` URL), so we probe the CDN's Content-Type on

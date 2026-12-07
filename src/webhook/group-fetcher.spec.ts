@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError } from 'axios';
 import { UnrecoverableError } from 'bullmq';
-import { GroupFetcher } from './group-fetcher';
+import { GroupFetcher, GroupNotFoundError } from './group-fetcher';
 import { AppEnv } from '../config/env.validation';
 
 jest.mock('axios');
@@ -827,5 +827,89 @@ describe('GroupFetcher', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
     expect(err.message).toMatch(/ECONNREFUSED/);
+  });
+});
+
+describe('GroupFetcher — location without a group', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const notFound = {
+    status: 404,
+    data: { detail: "Group with location 'MQv6DQoK0u8cSKAQ6qIG' not found" },
+  };
+
+  it('throws GroupNotFoundError (still an UnrecoverableError) for the chat API "group not found" 404', async () => {
+    const { fetcher, get } = makeFetcher();
+    get.mockResolvedValue(notFound);
+
+    const err = await fetcher.fetch('MQv6DQoK0u8cSKAQ6qIG', 'job-1').catch((e) => e);
+
+    expect(err).toBeInstanceOf(GroupNotFoundError);
+    expect(err).toBeInstanceOf(UnrecoverableError);
+    expect((err as GroupNotFoundError).locationId).toBe('MQv6DQoK0u8cSKAQ6qIG');
+  });
+
+  it('remembers the missing group for the cache TTL instead of asking the chat API again', async () => {
+    const { fetcher, get } = makeFetcher({ GROUP_CACHE_TTL_MS: 60_000 });
+    get.mockResolvedValue(notFound);
+
+    await expect(fetcher.fetch('loc_x', 'job-1')).rejects.toBeInstanceOf(GroupNotFoundError);
+    await expect(fetcher.fetch('loc_x', 'job-2')).rejects.toBeInstanceOf(GroupNotFoundError);
+
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again once the negative cache entry expired (a group created meanwhile is picked up)', async () => {
+    const { fetcher, get } = makeFetcher({ GROUP_CACHE_TTL_MS: 60_000 });
+    const now = jest.spyOn(Date, 'now');
+    now.mockReturnValue(1_000);
+    get.mockResolvedValueOnce(notFound);
+    await expect(fetcher.fetch('loc_x', 'job-1')).rejects.toBeInstanceOf(GroupNotFoundError);
+
+    now.mockReturnValue(1_000 + 60_001);
+    get.mockResolvedValueOnce({ status: 200, data: { api_key: 'sk' } });
+    await expect(fetcher.fetch('loc_x', 'job-2')).resolves.toMatchObject({ apiKey: 'sk' });
+
+    expect(get).toHaveBeenCalledTimes(2);
+    now.mockRestore();
+  });
+
+  it('does not cache the miss when the group cache is disabled', async () => {
+    const { fetcher, get } = makeFetcher({ GROUP_CACHE_TTL_MS: 0 });
+    get.mockResolvedValue(notFound);
+
+    await expect(fetcher.fetch('loc_x', 'job-1')).rejects.toBeInstanceOf(GroupNotFoundError);
+    await expect(fetcher.fetch('loc_x', 'job-2')).rejects.toBeInstanceOf(GroupNotFoundError);
+
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      'a bare "Not Found" (wrong CHAT_API_URL or missing route)',
+      { status: 404, data: { detail: 'Not Found' } },
+    ],
+    ['a 404 with another body', { status: 404, data: { error: 'not found' } }],
+    ['a 403', { status: 403, data: { detail: "Group with location 'x' not found" } }],
+    ['a 401', { status: 401, data: { detail: 'unauthorized' } }],
+  ])('keeps %s as a loud, generic UnrecoverableError (not a skip)', async (_name, response) => {
+    const { fetcher, get } = makeFetcher();
+    get.mockResolvedValue(response);
+
+    const err = await fetcher.fetch('loc_x', 'job-1').catch((e) => e);
+
+    expect(err).toBeInstanceOf(UnrecoverableError);
+    expect(err).not.toBeInstanceOf(GroupNotFoundError);
+  });
+
+  it('a transport/5xx failure is never mistaken for a missing group', async () => {
+    const { fetcher, get } = makeFetcher();
+    get.mockResolvedValue({ status: 503, data: 'down' });
+
+    const err = await fetcher.fetch('loc_x', 'job-1').catch((e) => e);
+
+    expect(err).not.toBeInstanceOf(UnrecoverableError);
   });
 });

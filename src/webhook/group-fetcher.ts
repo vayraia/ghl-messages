@@ -110,12 +110,34 @@ interface GroupResponse {
  *  - 4xx → `UnrecoverableError` (no retry — location not found / bad path).
  *  - 5xx / network / timeout → regular `Error` (BullMQ retries).
  */
+/**
+ * The chat API has no group for this location (404 "Group with location '...' not
+ * found"). This is EXPECTED for locations that installed the app but are not
+ * configured as a group, so callers SKIP instead of failing. It extends
+ * `UnrecoverableError` so any handler that only knows the generic type still
+ * treats it as non-retryable.
+ */
+export class GroupNotFoundError extends UnrecoverableError {
+  constructor(readonly locationId: string) {
+    super(`Group for location ${locationId} not found`);
+    this.name = 'GroupNotFoundError';
+  }
+}
+
+// Only the chat API's own "no such group" answer counts: a bare `Not Found` (wrong
+// CHAT_API_URL / missing route) stays a loud misconfiguration error.
+const GROUP_NOT_FOUND_RE = /group with location .* not found/i;
+
 @Injectable()
 export class GroupFetcher {
   private readonly logger = new Logger(GroupFetcher.name);
   private readonly client: AxiosInstance;
   private readonly cacheTtlMs: number;
   private readonly cache = new Map<string, { value: GroupSettings; expiresAt: number }>();
+  // Locations the chat API said it has no group for, until this timestamp (same TTL as
+  // the group cache): every inbound message of such a location would otherwise cost
+  // one CHAT_API round-trip just to be told "not found" again.
+  private readonly notFoundUntil = new Map<string, number>();
 
   constructor(config: ConfigService<AppEnv, true>) {
     const baseURL: string = config.get('CHAT_API_URL', { infer: true });
@@ -136,6 +158,11 @@ export class GroupFetcher {
   }
 
   async fetch(locationId: string, jobId: string): Promise<GroupSettings> {
+    const missingUntil = this.notFoundUntil.get(locationId);
+    if (missingUntil !== undefined) {
+      if (missingUntil > Date.now()) throw new GroupNotFoundError(locationId);
+      this.notFoundUntil.delete(locationId);
+    }
     if (this.cacheTtlMs > 0) {
       const cached = this.cache.get(locationId);
       if (cached && cached.expiresAt > Date.now()) {
@@ -206,6 +233,12 @@ export class GroupFetcher {
     }
 
     const summary = summarizeBody(response.data);
+
+    if (status === 404 && GROUP_NOT_FOUND_RE.test(summary)) {
+      if (this.cacheTtlMs > 0) this.notFoundUntil.set(locationId, Date.now() + this.cacheTtlMs);
+      this.logger.debug({ jobId, locationId }, 'No group for this location — callers skip');
+      throw new GroupNotFoundError(locationId);
+    }
 
     if (status >= 400 && status < 500) {
       this.logger.warn(

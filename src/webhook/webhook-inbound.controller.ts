@@ -5,7 +5,7 @@ import { Redis } from 'ioredis';
 import { AppEnv } from '../config/env.validation';
 import { resolveInboundChannel } from './channel-resolver';
 import { InboundMessagePayloadDto } from './dto/inbound-message-payload.dto';
-import { GroupFetcher } from './group-fetcher';
+import { GroupFetcher, GroupNotFoundError } from './group-fetcher';
 import { MessageDebouncer } from './message-debouncer';
 import { ResponseTimeTracker } from './response-time.tracker';
 import { TemplateFollowupsClient } from './template-followups-client';
@@ -222,6 +222,12 @@ export class WebhookInboundController {
       const group = await this.groupFetcher.fetch(locationId, body.messageId ?? 'inbound');
       delayOverride = group.debounceMs;
     } catch (err) {
+      // No group for this location (installed but not configured): there is nothing to
+      // answer, so do not even enqueue a flush job that could only be skipped.
+      if (err instanceof GroupNotFoundError) {
+        this.logger.debug({ locationId }, 'inbound skipped: no group for this location');
+        return { ok: true, skipped: 'no_group' };
+      }
       this.logger.debug(
         { locationId, msg: (err as Error).message },
         'group fetch for debounce override failed — using default',

@@ -8,6 +8,7 @@ import { GhlReply } from './ghl-reply';
 import { AttachmentClassifier } from './attachment-classifier';
 import { GroupFetcher } from './group-fetcher';
 import { InsistenceClient } from './insistence-client';
+import { GroupNotFoundError } from './group-fetcher';
 import { AiBillingNotifier } from './ai-billing-notifier';
 import { ResponseTimeTracker } from './response-time.tracker';
 import { WEBHOOK_FLUSH_JOB } from './webhook.tokens';
@@ -2151,13 +2152,21 @@ describe('WebhookProcessor AI-sent marking', () => {
   }
 
   it('marks the GHL messageId of each AI reply so its outbound webhook is not counted as an advisor', async () => {
-    const { processor, responseTime } = arrange({ status: 200, durationMs: 3, messageId: 'msg_ai' });
+    const { processor, responseTime } = arrange({
+      status: 200,
+      durationMs: 3,
+      messageId: 'msg_ai',
+    });
     await processor.process(makeJob());
     expect(responseTime.markAiSent).toHaveBeenCalledWith('msg_ai');
   });
 
   it('still completes the job when marking fails', async () => {
-    const { processor, responseTime } = arrange({ status: 200, durationMs: 3, messageId: 'msg_ai' });
+    const { processor, responseTime } = arrange({
+      status: 200,
+      durationMs: 3,
+      messageId: 'msg_ai',
+    });
     (responseTime.markAiSent as jest.Mock).mockRejectedValue(new Error('redis down'));
     await expect(processor.process(makeJob())).resolves.toBeDefined();
   });
@@ -2228,5 +2237,32 @@ describe('WebhookProcessor suspended chat reply', () => {
     expect(insistence.schedule).not.toHaveBeenCalled();
     expect(aiBilling.notifyReply).not.toHaveBeenCalled();
     expect(responseTime.markAiSent).not.toHaveBeenCalled();
+  });
+});
+
+describe('WebhookProcessor location without a group', () => {
+  it('skips the flush (not a failed job): nothing sent, nothing billed, nothing scheduled', async () => {
+    const ctx = makeProcessor();
+    (ctx.debouncer.drain as jest.Mock).mockResolvedValue(sampleItems);
+    (ctx.groupFetcher.fetch as jest.Mock).mockRejectedValue(new GroupNotFoundError('loc_abc'));
+
+    const result = await ctx.processor.process(makeJob());
+
+    expect(result).toMatchObject({ ok: true, skipped: 'no_group' });
+    expect(ctx.contactClient.get).not.toHaveBeenCalled();
+    expect(ctx.forwarder.forward).not.toHaveBeenCalled();
+    expect(ctx.ghl.send).not.toHaveBeenCalled();
+    expect(ctx.insistence.schedule).not.toHaveBeenCalled();
+    expect(ctx.aiBilling.notifyReply).not.toHaveBeenCalled();
+  });
+
+  it('still fails the job for any other group fetch error', async () => {
+    const ctx = makeProcessor();
+    (ctx.debouncer.drain as jest.Mock).mockResolvedValue(sampleItems);
+    (ctx.groupFetcher.fetch as jest.Mock).mockRejectedValue(
+      new UnrecoverableError('Group fetch rejected with 401: nope'),
+    );
+
+    await expect(ctx.processor.process(makeJob())).rejects.toBeInstanceOf(UnrecoverableError);
   });
 });

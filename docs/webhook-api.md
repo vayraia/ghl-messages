@@ -541,6 +541,26 @@ backoff), so the HTTP call can never delay or fail a reply. A `4xx` other than `
 is a misconfiguration and is not retried. **It is off unless `AI_SERVICE_API_KEY` is
 set** (the service key `ai` requires); blank means off.
 
+### Locations without a group
+
+The GHL app can be installed in sub-accounts that are not configured as a group in the
+chat API. For those, `GET CHAT_API_URL/groups/by-location/{id}` answers `404
+{"detail":"Group with location '...' not found"}`. That is **not an error**: the
+service treats it as a skip (`GroupNotFoundError`, still an `UnrecoverableError` for
+older handlers):
+
+- `/inbound` answers `{ ok: true, skipped: "no_group" }` and does not enqueue anything.
+- A flush job that still reaches the processor ends with `skipped: "no_group"`, not as a
+  failed job, and is logged at debug level.
+- `/outbound` handlers (stop/start message, human takeover) do nothing.
+- The miss is cached for `GROUP_CACHE_TTL_MS` (default 60 s), so a busy unconfigured
+  location does not cost one chat API call per message; a group created meanwhile is
+  picked up when the entry expires.
+
+Only the chat API's own "Group with location ... not found" body counts. A bare `Not
+Found` (wrong `CHAT_API_URL` or missing route), a `401`/`403` or any other `4xx` keeps
+failing loudly, because those are real misconfigurations.
+
 ### Suspended replies
 
 `ai` can decide not to answer a contact (for example when the group reached its
