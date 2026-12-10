@@ -44,6 +44,7 @@ function makeController(
   const redis: RedisMock = { set: jest.fn().mockResolvedValue('OK') };
   const templateFollowups = {
     cancel: jest.fn().mockResolvedValue(undefined),
+    notifyReplied: jest.fn().mockResolvedValue(undefined),
   } as unknown as jest.Mocked<TemplateFollowupsClient>;
   const responseTime = {
     registerInbound: jest.fn().mockResolvedValue(undefined),
@@ -102,6 +103,39 @@ describe('WebhookInboundController', () => {
       const r = await controller.handleInbound(payload());
       expect(r).toEqual({ ok: true, jobId: 'j_1', debounced: false });
       expect(debouncer.accept).toHaveBeenCalled();
+    });
+
+    describe('gateway reply notification', () => {
+      it('notifies the gateway with contactId + locationId for a valid inbound', async () => {
+        const { controller, templateFollowups } = makeController();
+        await controller.handleInbound(payload());
+        expect(templateFollowups.notifyReplied).toHaveBeenCalledTimes(1);
+        expect(templateFollowups.notifyReplied).toHaveBeenCalledWith({
+          contactId: 'c_1',
+          locationId: 'loc_1',
+        });
+      });
+
+      it('does NOT notify for a filtered event (outbound)', async () => {
+        const { controller, templateFollowups } = makeController();
+        await controller.handleInbound(payload({ direction: 'outbound' }));
+        expect(templateFollowups.notifyReplied).not.toHaveBeenCalled();
+      });
+
+      it('does NOT notify for a duplicate messageId', async () => {
+        const { controller, redis, templateFollowups } = makeController();
+        redis.set.mockResolvedValue(null);
+        await controller.handleInbound(payload());
+        expect(templateFollowups.notifyReplied).not.toHaveBeenCalled();
+      });
+
+      it('a notify failure does not break inbound handling', async () => {
+        const { controller, debouncer, templateFollowups } = makeController();
+        templateFollowups.notifyReplied.mockRejectedValue(new Error('gateway down'));
+        const r = await controller.handleInbound(payload());
+        expect(r).toEqual({ ok: true, jobId: 'j_1', debounced: false });
+        expect(debouncer.accept).toHaveBeenCalled();
+      });
     });
 
     describe('template followups cancellation', () => {

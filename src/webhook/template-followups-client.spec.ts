@@ -9,8 +9,10 @@ const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 function makeClient(env: Record<string, string | number | undefined> = {}) {
   const del = jest.fn();
+  const post = jest.fn();
   mockedAxios.create.mockReturnValue({
     delete: del,
+    post,
   } as unknown as ReturnType<typeof axios.create>);
 
   const merged: Record<string, string | number | undefined> = {
@@ -22,7 +24,7 @@ function makeClient(env: Record<string, string | number | undefined> = {}) {
     get: (key: string) => merged[key],
   } as unknown as ConfigService<AppEnv, true>;
 
-  return { client: new TemplateFollowupsClient(config), del };
+  return { client: new TemplateFollowupsClient(config), del, post };
 }
 
 const input = { contactId: 'contact_123', locationId: 'loc_abc' };
@@ -88,5 +90,75 @@ describe('TemplateFollowupsClient', () => {
     del.mockResolvedValue({ status: 404, data: {} });
 
     await expect(client.cancel(input)).resolves.toBeUndefined();
+  });
+
+  describe('notifyReplied (gateway)', () => {
+    const gatewayEnv = {
+      GATEWAY_URL: 'https://gateway.example.com',
+      GATEWAY_INTERNAL_TOKEN: 's3cret',
+    };
+
+    it('configures a gateway axios client with the internal token header', () => {
+      makeClient(gatewayEnv);
+      expect(mockedAxios.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseURL: 'https://gateway.example.com',
+          timeout: 4000,
+          headers: expect.objectContaining({ 'x-internal-token': 's3cret' }),
+        }),
+      );
+    });
+
+    it('POSTs /v1/followups:replied with snake_case ids', async () => {
+      const { client, post } = makeClient(gatewayEnv);
+      post.mockResolvedValue({ status: 200, data: { status: 'ok', cancelled: 1, webhook: 'sent' } });
+
+      await client.notifyReplied(input);
+
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(post).toHaveBeenCalledWith('/v1/followups:replied', {
+        location_id: 'loc_abc',
+        contact_id: 'contact_123',
+      });
+    });
+
+    it('works even when JOBS_URL is unset', async () => {
+      const { client, post } = makeClient({ ...gatewayEnv, JOBS_URL: undefined });
+      post.mockResolvedValue({ status: 200, data: {} });
+
+      await client.notifyReplied(input);
+
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['GATEWAY_URL', { GATEWAY_URL: undefined }],
+      ['GATEWAY_INTERNAL_TOKEN', { GATEWAY_INTERNAL_TOKEN: '' }],
+    ])('does nothing when %s is missing', async (_name, override) => {
+      const { client, post } = makeClient({ ...gatewayEnv, ...override });
+
+      await expect(client.notifyReplied(input)).resolves.toBeUndefined();
+
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('swallows transport errors', async () => {
+      const { client, post } = makeClient(gatewayEnv);
+      post.mockRejectedValue(Object.assign(new Error('boom'), { code: 'ECONNREFUSED' }));
+
+      await expect(client.notifyReplied(input)).resolves.toBeUndefined();
+    });
+
+    it('swallows non-2xx responses', async () => {
+      const { client, post } = makeClient(gatewayEnv);
+      post.mockResolvedValue({ status: 403, data: { detail: 'nope' } });
+
+      await expect(client.notifyReplied(input)).resolves.toBeUndefined();
+    });
+
+    it('does not create the gateway client by default', () => {
+      makeClient();
+      expect(mockedAxios.create).toHaveBeenCalledTimes(1); // jobs only
+    });
   });
 });

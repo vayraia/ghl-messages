@@ -65,6 +65,12 @@ export interface AppEnv {
   JOBS_URL: string;
   JOBS_API_TIMEOUT_MS: number;
 
+  // ghl-external-gateway: told when a contact replies (POST /v1/followups:replied)
+  // so it can cancel the template follow-ups and fire the `template.replied`
+  // webhook. Both optional — unset = that notification is off.
+  GATEWAY_URL?: string;
+  GATEWAY_INTERNAL_TOKEN?: string;
+
   GHL_API_BASE_URL: string;
   GHL_API_VERSION: string;
   GHL_API_TIMEOUT_MS: number;
@@ -191,6 +197,13 @@ export const envValidationSchema = Joi.object<AppEnv, true>({
     .uri({ scheme: ['http', 'https'] })
     .required(),
   JOBS_API_TIMEOUT_MS: Joi.number().integer().min(100).default(10_000),
+
+  // Optional; empty is treated like absent (see GROUP_SECRETS_API_KEY above).
+  GATEWAY_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .allow('')
+    .optional(),
+  GATEWAY_INTERNAL_TOKEN: Joi.string().allow('').optional(),
 
   GHL_API_BASE_URL: Joi.string()
     .uri({ scheme: ['http', 'https'] })

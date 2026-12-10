@@ -228,6 +228,16 @@ export class WebhookInboundController {
       );
     });
 
+    // Same reply signal, to ghl-external-gateway: it cancels its own pending
+    // steps and fires the template's `template.replied` webhook once. Same
+    // best-effort, not-awaited contract as the cancel above.
+    this.templateFollowups.notifyReplied({ contactId, locationId }).catch((err) => {
+      this.logger.warn(
+        { locationId, contactId, err: (err as Error).message },
+        'gateway reply notification failed (ignored)',
+      );
+    });
+
     const replyChannel = resolveInboundChannel(body);
 
     // Start the advisor response-time clock for this contact (kept if an earlier
