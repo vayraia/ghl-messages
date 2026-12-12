@@ -1,5 +1,6 @@
 import { Body, Controller, HttpCode, HttpStatus, Inject, Logger, Post, Req } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Redis } from 'ioredis';
 import { AppEnv } from '../config/env.validation';
@@ -54,6 +55,10 @@ export class WebhookInboundController {
     this.maxInboundAgeSeconds = config.get('INBOUND_MAX_AGE_SECONDS', { infer: true });
   }
 
+  // GHL sends every webhook from a handful of IPs, so the global per-IP throttler (600/min)
+  // answered 429 to ~100% of its failed attempts. /inbound already acks 200 right away and
+  // does its work off the request, so there is nothing for the throttler to protect.
+  @SkipThrottle()
   @Post('inbound')
   @HttpCode(HttpStatus.OK)
   inbound(@Body() body: InboundMessagePayloadDto, @Req() req?: Request): InboundAck {

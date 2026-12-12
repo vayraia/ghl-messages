@@ -1,5 +1,6 @@
 import { Body, Controller, HttpCode, HttpStatus, Inject, Logger, Post, Req } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { SkipThrottle } from '@nestjs/throttler';
 import { UnrecoverableError } from 'bullmq';
 import type { Request } from 'express';
 import { Redis } from 'ioredis';
@@ -36,6 +37,10 @@ export class WebhookOutboundController {
     this.logRawOutbound = config.get('LOG_OUTBOUND_RAW', { infer: true });
   }
 
+  // GHL sends every webhook from a handful of IPs, so the global per-IP throttler (600/min)
+  // answered 429 to ~100% of its failed attempts. /outbound already acks 200 right away and
+  // does its work off the request, so there is nothing for the throttler to protect.
+  @SkipThrottle()
   @Post('outbound')
   @HttpCode(HttpStatus.OK)
   outbound(@Body() body: OutboundWebhookPayloadDto, @Req() req?: Request): OutboundAck {
