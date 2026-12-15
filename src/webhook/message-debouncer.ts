@@ -200,8 +200,34 @@ export class MessageDebouncer {
         this.logger.warn({ entry }, 'Discarding malformed debounce entry');
       }
     }
-    return items;
+    return debounceKey.startsWith(INBOUND_KEY_PREFIX) ? collapseSameMessage(items) : items;
   }
+}
+
+const INBOUND_KEY_PREFIX = 'loc:';
+
+/**
+ * One fragment per messageId. GHL announces an image message twice with the same
+ * messageId (see WebhookInboundController.claimMessage); both deliveries sit in
+ * the list, and sending both would repeat the text. The fragment keeps the position
+ * of the first delivery and the content of the later one, and never loses attachments.
+ * Fragments without a messageId are never merged.
+ */
+function collapseSameMessage(items: DebouncedMessage[]): DebouncedMessage[] {
+  const positions = new Map<string, number>();
+  const result: DebouncedMessage[] = [];
+  for (const item of items) {
+    const id = item.requestId;
+    const at = id ? positions.get(id) : undefined;
+    if (at === undefined) {
+      if (id) positions.set(id, result.length);
+      result.push(item);
+      continue;
+    }
+    const earlier = result[at];
+    result[at] = { ...item, attachments: item.attachments ?? earlier.attachments };
+  }
+  return result;
 }
 
 function listKeyFor(debounceKey: string, contactId: string): string {

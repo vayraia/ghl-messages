@@ -226,6 +226,71 @@ describe('MessageDebouncer', () => {
       expect(items[1].contactName).toBe('Last Name');
     });
 
+    describe('the same message announced more than once (inbound)', () => {
+      const entry = (over: Record<string, unknown>) =>
+        JSON.stringify({
+          body: 'tienes esta prenda?',
+          replyChannel: 'WhatsApp',
+          requestId: 'msg-1',
+          receivedAt: '2026-12-15T16:31:49.000Z',
+          ...over,
+        });
+      const drainWith = async (key: string, entries: string[]) => {
+        txExec.mockResolvedValue([
+          [null, entries],
+          [null, 1],
+          [null, 1],
+        ]);
+        return debouncer.drain(key, 'c1');
+      };
+      const image = ['https://cdn.ghl.com/a.jpeg'];
+
+      it('keeps one fragment per messageId, with the attachments of the later delivery', async () => {
+        const items = await drainWith('loc:L1', [
+          entry({}),
+          entry({ attachments: image, receivedAt: '2026-12-15T16:31:51.000Z' }),
+        ]);
+
+        expect(items).toHaveLength(1);
+        expect(items[0].body).toBe('tienes esta prenda?');
+        expect(items[0].attachments).toEqual(image);
+      });
+
+      it('keeps the position of the first delivery among other messages', async () => {
+        const items = await drainWith('loc:L1', [
+          entry({ body: 'hola', requestId: 'msg-0' }),
+          entry({}),
+          entry({ body: 'y otra cosa', requestId: 'msg-2' }),
+          entry({ attachments: image }),
+        ]);
+
+        expect(items.map((i) => i.requestId)).toEqual(['msg-0', 'msg-1', 'msg-2']);
+        expect(items[1].attachments).toEqual(image);
+      });
+
+      it('does not lose attachments when the later delivery has none', async () => {
+        const items = await drainWith('loc:L1', [entry({ attachments: image }), entry({})]);
+
+        expect(items).toHaveLength(1);
+        expect(items[0].attachments).toEqual(image);
+      });
+
+      it('never merges fragments without a messageId', async () => {
+        const items = await drainWith('loc:L1', [
+          entry({ requestId: undefined }),
+          entry({ requestId: undefined }),
+        ]);
+
+        expect(items).toHaveLength(2);
+      });
+
+      it('leaves workflow fragments alone even when their requestIds match', async () => {
+        const items = await drainWith('ventas', [entry({ body: 'a' }), entry({ body: 'b' })]);
+
+        expect(items.map((i) => i.body)).toEqual(['a', 'b']);
+      });
+    });
+
     it('returns an empty array when the list is empty', async () => {
       txExec.mockResolvedValue([
         [null, []],

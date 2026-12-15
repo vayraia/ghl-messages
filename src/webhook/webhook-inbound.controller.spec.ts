@@ -97,6 +97,76 @@ describe('WebhookInboundController', () => {
     });
   });
 
+  describe('the same message delivered twice, the second time with its image', () => {
+    // GHL announces a WhatsApp image message as soon as it is created (no
+    // attachments yet) and again once the media is stored. Same messageId.
+    function withRedisSemantics(redis: RedisMock) {
+      const store = new Map<string, string>();
+      redis.set.mockImplementation(async (key: string, value: string, ...args: unknown[]) => {
+        if (args.includes('NX') && store.has(key)) return null;
+        store.set(key, value);
+        return 'OK';
+      });
+    }
+    const image = ['https://cdn.ghl.com/s/photo.jpeg'];
+
+    it('processes the second delivery because it carries attachments the first did not', async () => {
+      const { controller, debouncer, redis } = makeController();
+      withRedisSemantics(redis);
+
+      await controller.handleInbound(payload());
+      const second = await controller.handleInbound(payload({ attachments: image }));
+
+      expect(second.deduplicated).toBeUndefined();
+      expect(debouncer.accept).toHaveBeenCalledTimes(2);
+      expect(debouncer.accept).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestId: 'm_1', attachments: image }),
+      );
+    });
+
+    it('still drops a repeat of the delivery that carries the image', async () => {
+      const { controller, debouncer, redis } = makeController();
+      withRedisSemantics(redis);
+
+      await controller.handleInbound(payload({ attachments: image }));
+      const again = await controller.handleInbound(payload({ attachments: image }));
+
+      expect(again).toEqual({ ok: true, deduplicated: true });
+      expect(debouncer.accept).toHaveBeenCalledTimes(1);
+    });
+
+    it('still drops a repeat of a text-only delivery', async () => {
+      const { controller, redis } = makeController();
+      withRedisSemantics(redis);
+
+      await controller.handleInbound(payload());
+      expect(await controller.handleInbound(payload())).toEqual({ ok: true, deduplicated: true });
+    });
+
+    it('drops a text-only delivery that arrives after the one with the image', async () => {
+      const { controller, debouncer, redis } = makeController();
+      withRedisSemantics(redis);
+
+      await controller.handleInbound(payload({ attachments: image }));
+      const late = await controller.handleInbound(payload());
+
+      expect(late).toEqual({ ok: true, deduplicated: true });
+      expect(debouncer.accept).toHaveBeenCalledTimes(1);
+    });
+
+    it('an image-only message (empty first delivery is skipped) still goes through', async () => {
+      const { controller, debouncer, redis } = makeController();
+      withRedisSemantics(redis);
+
+      const first = await controller.handleInbound(payload({ body: '' }));
+      const second = await controller.handleInbound(payload({ body: '', attachments: image }));
+
+      expect(first.skipped).toBe('empty_body');
+      expect(second.deduplicated).toBeUndefined();
+      expect(debouncer.accept).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('handleInbound (business logic)', () => {
     it('routes a normal inbound DM through the debouncer', async () => {
       const { controller, debouncer } = makeController();

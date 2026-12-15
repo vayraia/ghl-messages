@@ -145,6 +145,15 @@ arrival, the worker fires a single forward:
 > that location only; when absent the global default applies. The inbound
 > controller reads it through `GroupFetcher` (cached for `GROUP_CACHE_TTL_MS`, so
 > a burst shares one CHAT_API round-trip) and passes it as the flush delay.
+>
+> **Image messages arrive twice.** GHL announces a WhatsApp image message as soon as it
+> exists (without `attachments`) and again about 2-4 s later, with the same `messageId`,
+> once the media is stored. The inbound controller lets that second delivery through
+> because it carries attachments the first did not (a repeat of either one is still
+> dropped), and the flush keeps one fragment per `messageId`. If the group's
+> `debounce_ms` is shorter than that gap, the first delivery is flushed alone and the AI
+> answers twice (once without the image); keep `debounce_ms` at 5000 or more for
+> groups whose agent reads photos.
 
 ```http
 POST $CHAT_API_URL/chat

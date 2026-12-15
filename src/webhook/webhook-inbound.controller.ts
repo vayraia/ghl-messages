@@ -55,6 +55,40 @@ export class WebhookInboundController {
     this.maxInboundAgeSeconds = config.get('INBOUND_MAX_AGE_SECONDS', { infer: true });
   }
 
+  /**
+   * Claims a delivery of `messageId`; false when it is a repeat to drop.
+   *
+   * GHL announces a WhatsApp image message twice with the same messageId: first
+   * as soon as it exists (no attachments yet, so a caption arrives alone) and
+   * again once the media is stored (now with the attachments). A single key per
+   * messageId swallowed the second one, so the image never reached the AI.
+   * Deliveries with attachments therefore have their own key: the first one
+   * with media always gets through, a repeat of it is dropped, and it also
+   * claims the plain key so a text-only delivery that shows up later is a repeat.
+   */
+  private async claimMessage(messageId: string, hasAttachments: boolean): Promise<boolean> {
+    if (hasAttachments) {
+      const fresh = await this.redis.set(
+        inboundMediaIdempotencyKey(messageId),
+        '1',
+        'EX',
+        this.idempotencyTtlSeconds,
+        'NX',
+      );
+      if (fresh === null) return false;
+      await this.redis.set(inboundIdempotencyKey(messageId), '1', 'EX', this.idempotencyTtlSeconds);
+      return true;
+    }
+    const fresh = await this.redis.set(
+      inboundIdempotencyKey(messageId),
+      '1',
+      'EX',
+      this.idempotencyTtlSeconds,
+      'NX',
+    );
+    return fresh !== null;
+  }
+
   // GHL sends every webhook from a handful of IPs, so the global per-IP throttler (600/min)
   // answered 429 to ~100% of its failed attempts. /inbound already acks 200 right away and
   // does its work off the request, so there is nothing for the throttler to protect.
@@ -209,17 +243,8 @@ export class WebhookInboundController {
       }
     }
 
-    if (body.messageId) {
-      const wasFresh = await this.redis.set(
-        inboundIdempotencyKey(body.messageId),
-        '1',
-        'EX',
-        this.idempotencyTtlSeconds,
-        'NX',
-      );
-      if (wasFresh === null) {
-        return { ok: true, deduplicated: true };
-      }
+    if (body.messageId && !(await this.claimMessage(body.messageId, attachments.length > 0))) {
+      return { ok: true, deduplicated: true };
     }
 
     // A real, fresh reply from the contact: cancel their pending template
@@ -307,6 +332,10 @@ export class WebhookInboundController {
 
 function inboundIdempotencyKey(messageId: string): string {
   return `webhook:inbound:idem:${messageId}`;
+}
+
+function inboundMediaIdempotencyKey(messageId: string): string {
+  return `webhook:inbound:idem:media:${messageId}`;
 }
 
 function isStickerAttachment(url: string): boolean {
