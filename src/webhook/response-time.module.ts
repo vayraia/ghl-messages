@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdvisorResponseTime } from './advisor-response-time.entity';
+import { AiAttendedChat } from './ai-attended-chat.entity';
 import { ResponseTimeProcessor } from './response-time.processor';
 import { RESPONSE_TIME_QUEUE_TOKEN } from './webhook.tokens';
 
@@ -13,7 +14,7 @@ import { RESPONSE_TIME_QUEUE_TOKEN } from './webhook.tokens';
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([AdvisorResponseTime]),
+    TypeOrmModule.forFeature([AdvisorResponseTime, AiAttendedChat]),
     BullModule.registerQueue({ name: RESPONSE_TIME_QUEUE_TOKEN }),
   ],
   providers: [ResponseTimeProcessor],

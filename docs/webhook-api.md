@@ -533,6 +533,26 @@ Independent of the above (and post-ack), every `sent`/`delivered`
 Only the **first** advisor reply after a contact message is recorded; contacts
 nobody answers produce no row.
 
+### AI-attended chats
+
+The same queue also feeds `ai_attended_chats` (created with
+`psql "$DATABASE_URL" -f migrations/075_ai_attended_chats.sql` from the `ai`
+repo, idempotent), which backs the "Chats solo IA" column of the advisor report:
+
+- When the AI sends a reply to a contact that has an `assignedTo` advisor, an
+  `open-ai-attended-chat` job inserts one episode (`assigned_user_id` is the
+  advisor at that moment; a later reassignment does not change it). A partial
+  unique index keeps one open episode per contact, and a Redis key
+  (`webhook:rt:ai-attended:{loc}:{contact}`, 1 h) spares the queue the AI's
+  repeated replies. Contacts without an assigned advisor record nothing.
+- When a human advisor writes (an outbound with `userId` that the AI did not
+  send — the same rule as above, independent of any pending inbound), a
+  `close-ai-attended-chat` job sets `advisor_replied_at` on the open episode.
+- Failures in either step are logged and ignored; they never affect the AI
+  reply or the response-time row.
+
+There is no backfill: only chats the AI attends after the deploy are counted.
+
 **Needs Postgres.** It turns on by itself when `DATABASE_URL` is set (the same
 Postgres `ai` reads for the report) and then needs that table (see above).
 Without `DATABASE_URL` the tracker does nothing and no database connection is

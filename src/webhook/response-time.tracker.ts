@@ -5,6 +5,8 @@ import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { AppEnv } from '../config/env.validation';
 import {
+  ADVISOR_TOOK_OVER_JOB,
+  AI_ATTENDED_JOB,
   RESPONSE_TIME_JOB,
   RESPONSE_TIME_QUEUE_TOKEN,
   WEBHOOK_REDIS_CLIENT,
@@ -12,6 +14,26 @@ import {
 
 /** How long we remember that a messageId was sent by the AI (outbound webhooks arrive within seconds). */
 const AI_SENT_TTL_SECONDS = 3600;
+
+/**
+ * The AI replies several times per turn; only the first reply of a window needs a
+ * Postgres job. The DB's partial unique index is the real guard against duplicate
+ * open episodes — this only spares the queue the repeats.
+ */
+const AI_ATTENDED_THROTTLE_SECONDS = 3600;
+
+export interface AiAttendedJob {
+  locationId: string;
+  contactId: string;
+  assignedUserId: string;
+  aiRepliedAt: number;
+}
+
+export interface AdvisorTookOverJob {
+  locationId: string;
+  contactId: string;
+  repliedAt: number;
+}
 
 export interface PendingInbound {
   inboundAt: number;
@@ -109,6 +131,16 @@ export class ResponseTimeTracker {
     if (!this.enabled) return 'no_pending';
     if (await this.wasSentByAi(input.messageId)) return 'ai_message';
 
+    // A human wrote: whatever the response-time clock says, the advisor took this
+    // chat, so any open "AI-attended" episode for the contact is over.
+    // Best-effort: it must never cost the advisor's response time below.
+    await this.closeAiAttended(input).catch((err) => {
+      this.logger.warn(
+        { locationId: input.locationId, contactId: input.contactId, err: (err as Error).message },
+        'failed to close AI-attended chat (ignored)',
+      );
+    });
+
     const key = pendingKey(input.locationId, input.contactId);
     const results = await this.redis.multi().get(key).del(key).exec();
     const raw = results?.[0]?.[1];
@@ -148,6 +180,63 @@ export class ResponseTimeTracker {
   }
 
   /**
+   * The AI replied to a contact that has an assigned advisor: open (or keep open)
+   * an "AI-attended chat" episode for that advisor. Without an assigned advisor
+   * there is nobody to attribute the chat to, so nothing is recorded.
+   */
+  async recordAiAttended(input: {
+    locationId: string;
+    contactId: string;
+    assignedUserId: string | undefined;
+    aiRepliedAt: number;
+  }): Promise<void> {
+    if (!this.enabled || !input.assignedUserId) return;
+    const first = await this.redis.set(
+      aiAttendedKey(input.locationId, input.contactId),
+      '1',
+      'EX',
+      AI_ATTENDED_THROTTLE_SECONDS,
+      'NX',
+    );
+    if (first !== 'OK') return;
+
+    const job: AiAttendedJob = {
+      locationId: input.locationId,
+      contactId: input.contactId,
+      assignedUserId: input.assignedUserId,
+      aiRepliedAt: input.aiRepliedAt,
+    };
+    await this.queue.add(AI_ATTENDED_JOB, job, {
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 2000 },
+      removeOnComplete: { age: 3600, count: 1000 },
+      removeOnFail: { age: 7 * 86400 },
+    });
+  }
+
+  private async closeAiAttended(input: {
+    locationId: string;
+    contactId: string;
+    messageId: string;
+    repliedAt: number;
+  }): Promise<void> {
+    // Lets the next AI reply (after the advisor's turn) open a fresh episode.
+    await this.redis.del(aiAttendedKey(input.locationId, input.contactId));
+    const job: AdvisorTookOverJob = {
+      locationId: input.locationId,
+      contactId: input.contactId,
+      repliedAt: input.repliedAt,
+    };
+    await this.queue.add(ADVISOR_TOOK_OVER_JOB, job, {
+      jobId: `ato_${input.messageId.replace(/:/g, '_')}`,
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 2000 },
+      removeOnComplete: { age: 3600, count: 1000 },
+      removeOnFail: { age: 7 * 86400 },
+    });
+  }
+
+  /**
    * True when the AI sent this messageId. The outbound webhook can beat our own
    * POST /conversations/messages response, so the mark may not exist yet:
    * re-check once after a short grace. Runs post-ack, so waiting costs nobody
@@ -169,6 +258,10 @@ export class ResponseTimeTracker {
 
 function aiSentKey(messageId: string): string {
   return `webhook:ai-sent:${messageId}`;
+}
+
+function aiAttendedKey(locationId: string, contactId: string): string {
+  return `webhook:rt:ai-attended:${locationId}:${contactId}`;
 }
 
 function pendingKey(locationId: string, contactId: string): string {

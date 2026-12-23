@@ -616,6 +616,21 @@ export class WebhookProcessor extends WorkerHost implements OnApplicationBootstr
             'failed to mark AI-sent messageId (ignored)',
           );
         });
+        // The AI attended a contact that has an advisor: open an "AI-attended chat"
+        // for that advisor (closed when a human writes). Best-effort, like the mark.
+        await this.responseTime
+          .recordAiAttended({
+            locationId,
+            contactId,
+            assignedUserId: contact.assignedTo,
+            aiRepliedAt: Date.now(),
+          })
+          .catch((err) => {
+            this.logger.warn(
+              { jobId: job.id, contactId, err: (err as Error).message },
+              'failed to record AI-attended chat (ignored)',
+            );
+          });
       } catch (err) {
         failed++;
         // Best-effort: a mid-sequence failure must NOT bubble up, otherwise

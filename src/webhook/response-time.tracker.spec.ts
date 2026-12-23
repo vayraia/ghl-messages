@@ -8,6 +8,7 @@ function makeTracker(graceMs = 0, enabled = true) {
   const redis = {
     set: jest.fn().mockResolvedValue('OK'),
     exists: jest.fn().mockResolvedValue(0),
+    del: jest.fn().mockResolvedValue(1),
     multi: jest.fn().mockReturnValue(multi),
   };
   const queue = { add: jest.fn().mockResolvedValue(undefined) };
@@ -72,14 +73,18 @@ describe('ResponseTimeTracker', () => {
     expect(queue.add).not.toHaveBeenCalled();
   });
 
-  it('returns no_pending when there is no unanswered inbound', async () => {
+  it('returns no_pending when there is no unanswered inbound (no response-time row is persisted)', async () => {
     const { tracker, exec, queue } = makeTracker();
     exec.mockResolvedValue([
       [null, null],
       [null, 0],
     ]);
     await expect(tracker.recordAdvisorReply(reply)).resolves.toBe('no_pending');
-    expect(queue.add).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalledWith(
+      'persist-response-time',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('closes the clock for an advisor reply: takes the pending inbound and enqueues the persist job', async () => {
@@ -103,6 +108,96 @@ describe('ResponseTimeTracker', () => {
       },
       expect.objectContaining({ jobId: 'rt_m_out', attempts: 5 }),
     );
+  });
+
+  describe('AI-attended chats', () => {
+    const attended = {
+      locationId: 'loc_1',
+      contactId: 'c_1',
+      assignedUserId: 'u_adv',
+      aiRepliedAt: 1_500,
+    };
+
+    it('opens an episode for the assigned advisor on the first AI reply of the window', async () => {
+      const { tracker, redis, queue } = makeTracker();
+      await tracker.recordAiAttended(attended);
+      expect(redis.set).toHaveBeenCalledWith(
+        'webhook:rt:ai-attended:loc_1:c_1',
+        '1',
+        'EX',
+        3600,
+        'NX',
+      );
+      expect(queue.add).toHaveBeenCalledWith(
+        'open-ai-attended-chat',
+        {
+          locationId: 'loc_1',
+          contactId: 'c_1',
+          assignedUserId: 'u_adv',
+          aiRepliedAt: 1_500,
+        },
+        expect.objectContaining({ attempts: 5 }),
+      );
+    });
+
+    it('enqueues nothing for the AI replies that follow inside the throttle window', async () => {
+      const { tracker, redis, queue } = makeTracker();
+      redis.set.mockResolvedValue(null);
+      await tracker.recordAiAttended(attended);
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('records nothing when the contact has no assigned advisor', async () => {
+      const { tracker, redis, queue } = makeTracker();
+      await tracker.recordAiAttended({ ...attended, assignedUserId: undefined });
+      expect(redis.set).not.toHaveBeenCalled();
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op without DATABASE_URL', async () => {
+      const { tracker, redis, queue } = makeTracker(0, false);
+      await tracker.recordAiAttended(attended);
+      expect(redis.set).not.toHaveBeenCalled();
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('a human advisor reply closes the open episode even with no pending inbound', async () => {
+      const { tracker, redis, exec, queue } = makeTracker();
+      exec.mockResolvedValue([
+        [null, null],
+        [null, 0],
+      ]);
+      await expect(tracker.recordAdvisorReply(reply)).resolves.toBe('no_pending');
+      expect(redis.del).toHaveBeenCalledWith('webhook:rt:ai-attended:loc_1:c_1');
+      expect(queue.add).toHaveBeenCalledWith(
+        'close-ai-attended-chat',
+        { locationId: 'loc_1', contactId: 'c_1', repliedAt: 2_000 },
+        expect.objectContaining({ jobId: 'ato_m_out' }),
+      );
+    });
+
+    it('a message the AI sent does not close the episode', async () => {
+      const { tracker, redis, queue } = makeTracker();
+      redis.exists.mockResolvedValue(1);
+      await tracker.recordAdvisorReply(reply);
+      expect(redis.del).not.toHaveBeenCalled();
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('a failure closing the episode never costs the advisor response time', async () => {
+      const { tracker, exec, queue } = makeTracker();
+      queue.add.mockRejectedValueOnce(new Error('redis down'));
+      exec.mockResolvedValue([
+        [null, JSON.stringify({ inboundAt: 1_000, messageId: 'm_in' })],
+        [null, 1],
+      ]);
+      await expect(tracker.recordAdvisorReply(reply)).resolves.toBe('recorded');
+      expect(queue.add).toHaveBeenCalledWith(
+        'persist-response-time',
+        expect.anything(),
+        expect.anything(),
+      );
+    });
   });
 
   it('persistence is a no-op without DATABASE_URL, but the AI mark still works (Redis only)', async () => {

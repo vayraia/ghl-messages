@@ -20,6 +20,7 @@ function makeProcessor() {
   const ghl = { send: jest.fn() } as unknown as GhlReply;
   const responseTime = {
     markAiSent: jest.fn().mockResolvedValue(undefined),
+    recordAiAttended: jest.fn().mockResolvedValue(undefined),
   } as unknown as ResponseTimeTracker;
   const aiBilling = {
     notifyReply: jest.fn().mockResolvedValue(undefined),
@@ -2168,6 +2169,45 @@ describe('WebhookProcessor AI-sent marking', () => {
       messageId: 'msg_ai',
     });
     (responseTime.markAiSent as jest.Mock).mockRejectedValue(new Error('redis down'));
+    await expect(processor.process(makeJob())).resolves.toBeDefined();
+  });
+
+  it("records the AI-attended chat against the contact's assigned advisor", async () => {
+    const ctx = arrange({ status: 200, durationMs: 3, messageId: 'msg_ai' });
+    (ctx.contactClient.get as jest.Mock).mockResolvedValue({
+      status: 200,
+      customFields: [],
+      tags: [],
+      assignedTo: 'u_adv',
+    });
+    await ctx.processor.process(makeJob());
+    expect(ctx.responseTime.recordAiAttended).toHaveBeenCalledWith({
+      locationId: expect.any(String),
+      contactId: expect.any(String),
+      assignedUserId: 'u_adv',
+      aiRepliedAt: expect.any(Number),
+    });
+  });
+
+  it('passes no advisor when the contact is unassigned (the tracker then records nothing)', async () => {
+    const { processor, responseTime } = arrange({
+      status: 200,
+      durationMs: 3,
+      messageId: 'msg_ai',
+    });
+    await processor.process(makeJob());
+    expect(responseTime.recordAiAttended).toHaveBeenCalledWith(
+      expect.objectContaining({ assignedUserId: undefined }),
+    );
+  });
+
+  it('still completes the job when recording the AI-attended chat fails', async () => {
+    const { processor, responseTime } = arrange({
+      status: 200,
+      durationMs: 3,
+      messageId: 'msg_ai',
+    });
+    (responseTime.recordAiAttended as jest.Mock).mockRejectedValue(new Error('redis down'));
     await expect(processor.process(makeJob())).resolves.toBeDefined();
   });
 });
